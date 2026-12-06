@@ -1,0 +1,246 @@
+<template>
+    <template lwc:if={isLoading}>
+        <lightning-card title="Implementation Requests">
+            <div class="slds-p-around_medium">
+                <lightning-spinner alternative-text="Loading" size="small"></lightning-spinner>
+            </div>
+        </lightning-card>
+    </template>
+
+    <template lwc:elseif={hasError}>
+        <lightning-card title="Implementation Requests">
+            <div class="slds-p-around_medium slds-text-color_error">{errorMessage}</div>
+        </lightning-card>
+    </template>
+
+    <template lwc:elseif={showForm}>
+        <lightning-card title="Implementation Requests">
+            <div slot="actions">
+                <lightning-button
+                    variant="brand"
+                    label="Save"
+                    onclick={handleSave}
+                    disabled={disableSave}
+                ></lightning-button>
+            </div>
+
+            <div class="slds-p-horizontal_medium slds-p-top_small slds-p-bottom_medium">
+                <p class="slds-text-body_regular slds-m-bottom_medium">{heading}</p>
+
+                <template for:each={products} for:item="product">
+                    <section key={product.key} class="product-section slds-m-bottom_large">
+                        <div class="slds-grid slds-grid_align-spread slds-m-bottom_small">
+                            <div>
+                                <h3 class="slds-text-heading_small">{product.title}</h3>
+                                <template lwc:if={product.configDeveloperName}>
+                                    <p class="slds-text-body_small slds-text-color_weak">
+                                        Config: {product.configDeveloperName}
+                                    </p>
+                                </template>
+                            </div>
+                            <span class={product.statusClass}>{product.statusLabel}</span>
+                        </div>
+
+                        <template lwc:if={product.hasConfig}>
+                            <template lwc:if={product.hasAnyFields}>
+                                <template lwc:if={product.requiredFields.length}>
+                                    <h4 class="slds-text-title_caps slds-m-bottom_x-small">Required</h4>
+                                    <div class="slds-grid slds-wrap slds-gutters_small">
+                                        <template for:each={product.requiredFields} for:item="field">
+                                            <div key={field.inputKey} class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2 slds-m-bottom_small">
+                                                <template lwc:if={field.isDate}>
+                                                    <lightning-input
+                                                        type="date"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isDateTime}>
+                                                    <lightning-input
+                                                        type="datetime"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isCheckbox}>
+                                                    <lightning-input
+                                                        type="checkbox"
+                                                        label={field.label}
+                                                        checked={field.checked}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isPicklist}>
+                                                    <lightning-combobox
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        options={field.options}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-combobox>
+                                                </template>
+                                                <template lwc:elseif={field.isMultiPicklist}>
+                                                    <lightning-dual-listbox
+                                                        label={field.label}
+                                                        source-label="Available"
+                                                        selected-label="Selected"
+                                                        options={field.options}
+                                                        value={field.multiValue}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-dual-listbox>
+                                                </template>
+                                                <template lwc:elseif={field.isNumber}>
+                                                    <lightning-input
+                                                        type="number"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:else>
+                                                    <lightning-input
+                                                        type="text"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        required={field.required}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </template>
+
+                                <template lwc:if={product.optionalFields.length}>
+                                    <h4 class="slds-text-title_caps slds-m-top_small slds-m-bottom_x-small">Optional</h4>
+                                    <div class="slds-grid slds-wrap slds-gutters_small">
+                                        <template for:each={product.optionalFields} for:item="field">
+                                            <div key={field.inputKey} class="slds-col slds-size_1-of-1 slds-medium-size_1-of-2 slds-m-bottom_small">
+                                                <template lwc:if={field.isDate}>
+                                                    <lightning-input
+                                                        type="date"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isDateTime}>
+                                                    <lightning-input
+                                                        type="datetime"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isCheckbox}>
+                                                    <lightning-input
+                                                        type="checkbox"
+                                                        label={field.label}
+                                                        checked={field.checked}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:elseif={field.isPicklist}>
+                                                    <lightning-combobox
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        options={field.options}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-combobox>
+                                                </template>
+                                                <template lwc:elseif={field.isMultiPicklist}>
+                                                    <lightning-dual-listbox
+                                                        label={field.label}
+                                                        source-label="Available"
+                                                        selected-label="Selected"
+                                                        options={field.options}
+                                                        value={field.multiValue}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-dual-listbox>
+                                                </template>
+                                                <template lwc:elseif={field.isNumber}>
+                                                    <lightning-input
+                                                        type="number"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                                <template lwc:else>
+                                                    <lightning-input
+                                                        type="text"
+                                                        label={field.label}
+                                                        value={field.value}
+                                                        data-quote-line-id={field.quoteLineId}
+                                                        data-field-name={field.apiName}
+                                                        data-data-type={field.dataType}
+                                                        onchange={handleFieldChange}
+                                                    ></lightning-input>
+                                                </template>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </template>
+                            </template>
+                            <template lwc:else>
+                                <div class="slds-text-color_weak">
+                                    Config found, but no fields were listed in Required/Optional Field Set.
+                                </div>
+                            </template>
+                        </template>
+                        <template lwc:else>
+                            <div class="slds-notify slds-notify_alert slds-alert_warning" role="alert">
+                                No active Implementation Product Config matched this product Name/Code.
+                            </div>
+                        </template>
+                    </section>
+                </template>
+            </div>
+        </lightning-card>
+    </template>
+</template>
