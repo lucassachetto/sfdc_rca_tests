@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ValidationRule xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Trigger_And_Affected_Must_Differ</fullName>
+    <active>true</active>
+    <description>A product cannot trigger a rule against itself.</description>
+    <errorConditionFormula>OR(
+  ISBLANK(TriggerProduct__c),
+  ISBLANK(AffectedProduct__c),
+  TriggerProduct__c = AffectedProduct__c
+)</errorConditionFormula>
+    <errorMessage>Trigger Product and Affected Product are required and must be different.</errorMessage>
+</ValidationRule>

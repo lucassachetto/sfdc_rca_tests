@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Requires_Implementation__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description>Copied from Product2 via RCA. Marks line items that require an implementation request.</description>
+    <label>Requires Implementation</label>
+    <type>Checkbox</type>
+</CustomField>

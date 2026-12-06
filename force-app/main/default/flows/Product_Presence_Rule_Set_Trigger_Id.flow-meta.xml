@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>67.0</apiVersion>
+    <assignments>
+        <name>Set_Trigger_Product_Id</name>
+        <label>Set Trigger Product Id</label>
+        <locationX>176</locationX>
+        <locationY>287</locationY>
+        <assignmentItems>
+            <assignToReference>$Record.TriggerProductId__c</assignToReference>
+            <operator>Assign</operator>
+            <value>
+                <elementReference>TriggerProductId18</elementReference>
+            </value>
+        </assignmentItems>
+    </assignments>
+    <environments>Default</environments>
+    <formulas>
+        <name>TriggerProductId18</name>
+        <dataType>String</dataType>
+        <expression>CASESAFEID({!$Record.TriggerProduct__c})</expression>
+    </formulas>
+    <interviewLabel>Product Presence Rule Set Trigger Id {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Product Presence Rule Set Trigger Id</label>
+    <processType>AutoLaunchedFlow</processType>
+    <start>
+        <locationX>50</locationX>
+        <locationY>0</locationY>
+        <connector>
+            <targetReference>Set_Trigger_Product_Id</targetReference>
+        </connector>
+        <filterFormula>NOT(ISBLANK({!$Record.TriggerProduct__c}))</filterFormula>
+        <object>ProductPresenceRule__c</object>
+        <recordTriggerType>CreateAndUpdate</recordTriggerType>
+        <triggerType>RecordBeforeSave</triggerType>
+    </start>
+    <status>Active</status>
+</Flow>

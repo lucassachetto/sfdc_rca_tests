@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <actionCalls>
+        <name>Rebuild_Presence_Product_Ids</name>
+        <label>Rebuild Presence Product Ids</label>
+        <locationX>176</locationX>
+        <locationY>323</locationY>
+        <actionName>PresenceProductIdBuilder</actionName>
+        <actionType>apex</actionType>
+        <flowTransactionModel>CurrentTransaction</flowTransactionModel>
+        <inputParameters>
+            <name>excludedLineId</name>
+            <value>
+                <elementReference>$Record.Id</elementReference>
+            </value>
+        </inputParameters>
+        <inputParameters>
+            <name>quoteId</name>
+            <value>
+                <elementReference>$Record.QuoteId</elementReference>
+            </value>
+        </inputParameters>
+        <nameSegment>PresenceProductIdBuilder</nameSegment>
+        <offset>0</offset>
+    </actionCalls>
+    <apiVersion>67.0</apiVersion>
+    <environments>Default</environments>
+    <interviewLabel>Quote Line Presence Ids Before Delete {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Quote Line Presence Ids Before Delete</label>
+    <processType>AutoLaunchedFlow</processType>
+    <start>
+        <locationX>50</locationX>
+        <locationY>0</locationY>
+        <connector>
+            <targetReference>Rebuild_Presence_Product_Ids</targetReference>
+        </connector>
+        <filterFormula>NOT(ISBLANK({!$Record.QuoteId}))</filterFormula>
+        <object>QuoteLineItem</object>
+        <recordTriggerType>Delete</recordTriggerType>
+        <triggerType>RecordBeforeDelete</triggerType>
+    </start>
+    <status>Active</status>
+</Flow>

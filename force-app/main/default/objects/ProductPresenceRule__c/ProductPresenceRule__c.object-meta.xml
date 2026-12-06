@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomObject xmlns="http://soap.sforce.com/2006/04/metadata">
+    <deploymentStatus>Deployed</deploymentStatus>
+    <description>Hides a catalog product when its trigger product is already on the quote.</description>
+    <enableActivities>false</enableActivities>
+    <enableBulkApi>true</enableBulkApi>
+    <enableHistory>true</enableHistory>
+    <enableReports>true</enableReports>
+    <enableSearch>true</enableSearch>
+    <label>Product Presence Rule</label>
+    <nameField>
+        <displayFormat>PPR-{0000}</displayFormat>
+        <label>Product Presence Rule Number</label>
+        <type>AutoNumber</type>
+    </nameField>
+    <pluralLabel>Product Presence Rules</pluralLabel>
+    <sharingModel>ReadWrite</sharingModel>
+    <visibility>Public</visibility>
+</CustomObject>

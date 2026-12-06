@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Count_Products_Require_Implementation__c</fullName>
+    <description>Count of quote line items with Requires Implementation checked.</description>
+    <label>Count Products Require Implementation</label>
+    <summaryFilterItems>
+        <field>QuoteLineItem.Requires_Implementation__c</field>
+        <operation>equals</operation>
+        <value>True</value>
+    </summaryFilterItems>
+    <summaryForeignKey>QuoteLineItem.QuoteId</summaryForeignKey>
+    <summaryOperation>count</summaryOperation>
+    <type>Summary</type>
+</CustomField>

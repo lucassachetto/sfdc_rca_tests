@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <actionCalls>
+        <name>Rebuild_Presence_Product_Ids</name>
+        <label>Rebuild Presence Product Ids</label>
+        <locationX>176</locationX>
+        <locationY>323</locationY>
+        <actionName>PresenceProductIdBuilder</actionName>
+        <actionType>apex</actionType>
+        <flowTransactionModel>CurrentTransaction</flowTransactionModel>
+        <inputParameters>
+            <name>quoteId</name>
+            <value>
+                <elementReference>$Record.QuoteId</elementReference>
+            </value>
+        </inputParameters>
+        <nameSegment>PresenceProductIdBuilder</nameSegment>
+        <offset>0</offset>
+    </actionCalls>
+    <apiVersion>67.0</apiVersion>
+    <environments>Default</environments>
+    <interviewLabel>Quote Line Presence Ids After Save {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Quote Line Presence Ids After Save</label>
+    <processType>AutoLaunchedFlow</processType>
+    <start>
+        <locationX>50</locationX>
+        <locationY>0</locationY>
+        <connector>
+            <targetReference>Rebuild_Presence_Product_Ids</targetReference>
+        </connector>
+        <filterFormula>NOT(ISBLANK({!$Record.QuoteId}))</filterFormula>
+        <object>QuoteLineItem</object>
+        <recordTriggerType>CreateAndUpdate</recordTriggerType>
+        <triggerType>RecordAfterSave</triggerType>
+    </start>
+    <status>Active</status>
+</Flow>

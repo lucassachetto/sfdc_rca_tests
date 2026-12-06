@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>PresenceProductIds__c</fullName>
+    <description>Semicolon-wrapped 18-character product ids currently on the quote. Empty quotes store a single semicolon.</description>
+    <label>Presence Product Ids</label>
+    <length>32768</length>
+    <type>LongTextArea</type>
+    <visibleLines>3</visibleLines>
+</CustomField>

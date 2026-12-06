@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>TriggerProduct__c</fullName>
+    <deleteConstraint>SetNull</deleteConstraint>
+    <description>Product that must already be on the quote for this rule to apply.</description>
+    <label>Trigger Product</label>
+    <referenceTo>Product2</referenceTo>
+    <relationshipLabel>Triggering Product Presence Rules</relationshipLabel>
+    <relationshipName>TriggeringProductPresenceRules</relationshipName>
+    <required>false</required>
+    <type>Lookup</type>
+</CustomField>
