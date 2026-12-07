@@ -33,21 +33,18 @@ public with sharing class ImplementationRequestController {
 
         ConfigIndex configs = loadConfigIndex();
         Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
-        Set<String> selectableFields = new Set<String>(SYSTEM_FIELDS);
-        for (Implementation_Product_Config__mdt config : configs.all) {
-            for (FieldRule rule : parseRules(config)) {
-                if (!isFileRule(rule) && fieldMap.containsKey(rule.apiName)) {
-                    selectableFields.add(rule.apiName);
-                }
-            }
-        }
+        Set<String> selectableFields = collectQueryableFields(configs, fieldMap);
 
         Set<Id> lineIds = new Set<Id>();
         for (QuoteLineItem line : lines) {
             lineIds.add(line.Id);
         }
 
-        Map<Id, Implementation_Request__c> requestByLineId = queryRequests(quoteId, lineIds, selectableFields);
+        Map<Id, Implementation_Request__c> requestByLineId = queryRequestsByQuoteLines(
+            quoteId,
+            lineIds,
+            selectableFields
+        );
         Map<Id, Integer> fileCountByRequestId = countFiles(requestByLineId.values());
 
         for (QuoteLineItem line : lines) {
@@ -139,26 +136,16 @@ public with sharing class ImplementationRequestController {
         if (requestId == null) {
             throw auraError('Request Id is required.');
         }
-        List<Implementation_Request__c> requests = [
-            SELECT
-                Id,
-                Quote__c,
-                QuoteLine__c,
-                Product2__c,
-                Product2__r.Name,
-                Product2__r.ProductCode,
-                Go_Live_Date__c,
-                Priority__c,
-                Scope_Areas__c,
-                Is_Complete__c
-            FROM Implementation_Request__c
-            WHERE Id = :requestId
-            LIMIT 1
-        ];
-        if (requests.isEmpty()) {
+        ConfigIndex configs = loadConfigIndex();
+        Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
+        Map<Id, Implementation_Request__c> requestsById = queryRequestsByIds(
+            new Set<Id>{ requestId },
+            collectQueryableFields(configs, fieldMap)
+        );
+        if (requestsById.isEmpty()) {
             throw auraError('Implementation request was not found.');
         }
-        recalculateCompleteness(requests);
+        recalculateCompleteness(new List<Implementation_Request__c>{ requestsById.get(requestId) });
         Implementation_Request__c updated = [
             SELECT Is_Complete__c
             FROM Implementation_Request__c
@@ -205,14 +192,11 @@ public with sharing class ImplementationRequestController {
             WHERE Id IN :lineIds AND QuoteId = :quoteId AND Requires_Implementation__c = TRUE
         ]);
 
-        Map<Id, Implementation_Request__c> existingByLineId = new Map<Id, Implementation_Request__c>();
-        for (Implementation_Request__c existing : [
-            SELECT Id, QuoteLine__c, Product2__c, Go_Live_Date__c, Priority__c, Scope_Areas__c, Is_Complete__c
-            FROM Implementation_Request__c
-            WHERE Quote__c = :quoteId AND QuoteLine__c IN :lineIds
-        ]) {
-            existingByLineId.put(existing.QuoteLine__c, existing);
-        }
+        Map<Id, Implementation_Request__c> existingByLineId = queryRequestsByQuoteLines(
+            quoteId,
+            lineIds,
+            collectQueryableFields(configs, fieldMap)
+        );
 
         List<Implementation_Request__c> toUpsert = new List<Implementation_Request__c>();
 
@@ -295,21 +279,12 @@ public with sharing class ImplementationRequestController {
             }
         }
 
-        Map<Id, Implementation_Request__c> freshById = new Map<Id, Implementation_Request__c>([
-            SELECT
-                Id,
-                Quote__c,
-                QuoteLine__c,
-                Product2__c,
-                Product2__r.Name,
-                Product2__r.ProductCode,
-                Go_Live_Date__c,
-                Priority__c,
-                Scope_Areas__c,
-                Is_Complete__c
-            FROM Implementation_Request__c
-            WHERE Id IN :requestIds
-        ]);
+        ConfigIndex configs = loadConfigIndex();
+        Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
+        Map<Id, Implementation_Request__c> freshById = queryRequestsByIds(
+            requestIds,
+            collectQueryableFields(configs, fieldMap)
+        );
 
         Map<Id, Product2> productsById = new Map<Id, Product2>([
             SELECT Id, Name, ProductCode
@@ -317,8 +292,6 @@ public with sharing class ImplementationRequestController {
             WHERE Id IN :productIds
         ]);
 
-        ConfigIndex configs = loadConfigIndex();
-        Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
         Map<Id, Integer> fileCounts = countFiles(freshById.values());
         List<Implementation_Request__c> updates = new List<Implementation_Request__c>();
 
@@ -384,18 +357,68 @@ public with sharing class ImplementationRequestController {
         return values;
     }
 
-    private static Map<Id, Implementation_Request__c> queryRequests(
+    private static Set<String> collectQueryableFields(
+        ConfigIndex configs,
+        Map<String, Schema.SObjectField> fieldMap
+    ) {
+        Set<String> selectableFields = new Set<String>(SYSTEM_FIELDS);
+        if (configs == null || configs.all == null) {
+            return selectableFields;
+        }
+        for (Implementation_Product_Config__mdt config : configs.all) {
+            for (FieldRule rule : parseRules(config)) {
+                addQueryableField(selectableFields, fieldMap, rule.apiName, rule);
+                if (rule.visibleWhen != null) {
+                    addQueryableField(selectableFields, fieldMap, rule.visibleWhen.field, null);
+                }
+                if (rule.requiredWhen != null) {
+                    addQueryableField(selectableFields, fieldMap, rule.requiredWhen.field, null);
+                }
+            }
+        }
+        return selectableFields;
+    }
+
+    private static void addQueryableField(
+        Set<String> selectableFields,
+        Map<String, Schema.SObjectField> fieldMap,
+        String apiName,
+        FieldRule rule
+    ) {
+        if (String.isBlank(apiName) || (rule != null && isFileRule(rule))) {
+            return;
+        }
+        if (!fieldMap.containsKey(apiName)) {
+            return;
+        }
+        Schema.DescribeFieldResult describe = fieldMap.get(apiName).getDescribe();
+        if (!describe.isAccessible()) {
+            return;
+        }
+        selectableFields.add(apiName);
+    }
+
+    private static List<String> buildSelectClause(Set<String> selectableFields) {
+        Set<String> fields = new Set<String>(selectableFields);
+        fields.addAll(SYSTEM_FIELDS);
+        // Always resolve product matching without hardcoding business fields.
+        fields.add('Product2__r.Name');
+        fields.add('Product2__r.ProductCode');
+        return new List<String>(fields);
+    }
+
+    private static Map<Id, Implementation_Request__c> queryRequestsByQuoteLines(
         Id quoteId,
         Set<Id> lineIds,
         Set<String> selectableFields
     ) {
         Map<Id, Implementation_Request__c> requestByLineId = new Map<Id, Implementation_Request__c>();
-        if (selectableFields.isEmpty()) {
+        if (lineIds == null || lineIds.isEmpty()) {
             return requestByLineId;
         }
         String soql =
             'SELECT ' +
-            String.join(new List<String>(selectableFields), ', ') +
+            String.join(buildSelectClause(selectableFields), ', ') +
             ' FROM Implementation_Request__c WHERE Quote__c = :quoteId AND QuoteLine__c IN :lineIds';
         for (Implementation_Request__c request : Database.query(soql)) {
             if (request.QuoteLine__c != null) {
@@ -403,6 +426,24 @@ public with sharing class ImplementationRequestController {
             }
         }
         return requestByLineId;
+    }
+
+    private static Map<Id, Implementation_Request__c> queryRequestsByIds(
+        Set<Id> requestIds,
+        Set<String> selectableFields
+    ) {
+        Map<Id, Implementation_Request__c> requestsById = new Map<Id, Implementation_Request__c>();
+        if (requestIds == null || requestIds.isEmpty()) {
+            return requestsById;
+        }
+        String soql =
+            'SELECT ' +
+            String.join(buildSelectClause(selectableFields), ', ') +
+            ' FROM Implementation_Request__c WHERE Id IN :requestIds';
+        for (Implementation_Request__c request : Database.query(soql)) {
+            requestsById.put(request.Id, request);
+        }
+        return requestsById;
     }
 
     private static Map<Id, Integer> countFiles(List<Implementation_Request__c> requests) {
