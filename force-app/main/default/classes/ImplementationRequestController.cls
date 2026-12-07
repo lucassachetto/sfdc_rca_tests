@@ -1,10 +1,17 @@
 public with sharing class ImplementationRequestController {
-    private static final String REQUEST_OBJECT = 'Implementation_Request__c';
+    private static final String FILE_TYPE = 'file';
+    private static final Set<String> SYSTEM_FIELDS = new Set<String>{
+        'Id',
+        'Quote__c',
+        'QuoteLine__c',
+        'Product2__c',
+        'Is_Complete__c'
+    };
 
     @AuraEnabled(cacheable=true)
     public static FormPayload getFormData(Id quoteId) {
         if (quoteId == null) {
-            throw new AuraHandledException('Quote Id is required.');
+            throw auraError('Quote Id is required.');
         }
 
         FormPayload payload = new FormPayload();
@@ -24,38 +31,14 @@ public with sharing class ImplementationRequestController {
             return payload;
         }
 
-        Map<String, Implementation_Product_Config__mdt> configByCode = new Map<String, Implementation_Product_Config__mdt>();
-        Map<String, Implementation_Product_Config__mdt> configByName = new Map<String, Implementation_Product_Config__mdt>();
-        Set<String> configuredFields = new Set<String>{
-            'Id',
-            'Quote__c',
-            'QuoteLine__c',
-            'Product2__c',
-            'Go_Live_Date__c',
-            'Priority__c',
-            'Scope_Areas__c'
-        };
-
-        for (Implementation_Product_Config__mdt config : [
-            SELECT DeveloperName, Product_Name__c, Product_Code__c, Required_Field_Set__c, Optional_Field_Set__c, Active__c
-            FROM Implementation_Product_Config__mdt
-            WHERE Active__c = TRUE
-        ]) {
-            if (String.isNotBlank(config.Product_Code__c)) {
-                configByCode.put(config.Product_Code__c.trim().toLowerCase(), config);
-            }
-            if (String.isNotBlank(config.Product_Name__c)) {
-                configByName.put(config.Product_Name__c.trim().toLowerCase(), config);
-            }
-            configuredFields.addAll(parseFieldNames(config.Required_Field_Set__c));
-            configuredFields.addAll(parseFieldNames(config.Optional_Field_Set__c));
-        }
-
+        ConfigIndex configs = loadConfigIndex();
         Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
-        Set<String> selectableFields = new Set<String>();
-        for (String apiName : configuredFields) {
-            if (fieldMap.containsKey(apiName)) {
-                selectableFields.add(apiName);
+        Set<String> selectableFields = new Set<String>(SYSTEM_FIELDS);
+        for (Implementation_Product_Config__mdt config : configs.all) {
+            for (FieldRule rule : parseRules(config)) {
+                if (!isFileRule(rule) && fieldMap.containsKey(rule.apiName)) {
+                    selectableFields.add(rule.apiName);
+                }
             }
         }
 
@@ -64,16 +47,8 @@ public with sharing class ImplementationRequestController {
             lineIds.add(line.Id);
         }
 
-        Map<Id, Implementation_Request__c> requestByLineId = new Map<Id, Implementation_Request__c>();
-        String soql =
-            'SELECT ' +
-            String.join(new List<String>(selectableFields), ', ') +
-            ' FROM Implementation_Request__c WHERE Quote__c = :quoteId AND QuoteLine__c IN :lineIds';
-        for (Implementation_Request__c request : Database.query(soql)) {
-            if (request.QuoteLine__c != null) {
-                requestByLineId.put(request.QuoteLine__c, request);
-            }
-        }
+        Map<Id, Implementation_Request__c> requestByLineId = queryRequests(quoteId, lineIds, selectableFields);
+        Map<Id, Integer> fileCountByRequestId = countFiles(requestByLineId.values());
 
         for (QuoteLineItem line : lines) {
             ProductForm form = new ProductForm();
@@ -81,32 +56,35 @@ public with sharing class ImplementationRequestController {
             form.productId = line.Product2Id;
             form.productName = line.Product2 != null ? line.Product2.Name : null;
             form.productCode = line.Product2 != null ? line.Product2.ProductCode : null;
-            form.requiredFields = new List<FieldDef>();
-            form.optionalFields = new List<FieldDef>();
+            form.fields = new List<FieldDef>();
             form.values = new Map<String, Object>();
+            form.hasFile = false;
+            form.fileCount = 0;
+            form.isComplete = false;
 
-            Implementation_Product_Config__mdt config = resolveConfig(line, configByCode, configByName);
+            Implementation_Product_Config__mdt config = resolveConfig(line, configs);
             form.hasConfig = config != null;
             form.configDeveloperName = config != null ? config.DeveloperName : null;
 
             Implementation_Request__c existing = requestByLineId.get(line.Id);
             if (existing != null) {
                 form.requestId = existing.Id;
+                form.isComplete = existing.Is_Complete__c == true;
+                form.fileCount = fileCountByRequestId.containsKey(existing.Id)
+                    ? fileCountByRequestId.get(existing.Id)
+                    : 0;
+                form.hasFile = form.fileCount > 0;
             }
 
             if (config != null) {
-                for (String apiName : parseFieldNames(config.Required_Field_Set__c)) {
-                    FieldDef def = buildFieldDef(apiName, fieldMap, true);
-                    if (def != null) {
-                        form.requiredFields.add(def);
-                        form.values.put(apiName, serializeValue(existing, apiName, fieldMap));
+                for (FieldRule rule : parseRules(config)) {
+                    FieldDef def = buildFieldDef(rule, fieldMap);
+                    if (def == null) {
+                        continue;
                     }
-                }
-                for (String apiName : parseFieldNames(config.Optional_Field_Set__c)) {
-                    FieldDef def = buildFieldDef(apiName, fieldMap, false);
-                    if (def != null) {
-                        form.optionalFields.add(def);
-                        form.values.put(apiName, serializeValue(existing, apiName, fieldMap));
+                    form.fields.add(def);
+                    if (!def.isFile) {
+                        form.values.put(rule.apiName, serializeValue(existing, rule.apiName, fieldMap));
                     }
                 }
             }
@@ -118,26 +96,99 @@ public with sharing class ImplementationRequestController {
     }
 
     @AuraEnabled
+    public static Id ensureRequest(Id quoteId, Id quoteLineId, Id productId) {
+        if (quoteId == null || quoteLineId == null) {
+            throw auraError('Quote Id and Quote Line Id are required.');
+        }
+
+        List<QuoteLineItem> lines = [
+            SELECT Id, QuoteId, Product2Id, Requires_Implementation__c
+            FROM QuoteLineItem
+            WHERE Id = :quoteLineId AND QuoteId = :quoteId AND Requires_Implementation__c = TRUE
+            LIMIT 1
+        ];
+        if (lines.isEmpty()) {
+            throw auraError('Quote line is not eligible for implementation on this quote.');
+        }
+        QuoteLineItem line = lines[0];
+
+        List<Implementation_Request__c> existing = [
+            SELECT Id
+            FROM Implementation_Request__c
+            WHERE Quote__c = :quoteId AND QuoteLine__c = :quoteLineId
+            LIMIT 1
+        ];
+        if (!existing.isEmpty()) {
+            return existing[0].Id;
+        }
+
+        Implementation_Request__c request = new Implementation_Request__c(
+            Quote__c = quoteId,
+            QuoteLine__c = quoteLineId,
+            Product2__c = line.Product2Id != null ? line.Product2Id : productId,
+            Is_Complete__c = false
+        );
+        insert request;
+
+        recalculateCompleteness(new List<Implementation_Request__c>{ request });
+        return request.Id;
+    }
+
+    @AuraEnabled
+    public static Boolean refreshCompleteness(Id requestId) {
+        if (requestId == null) {
+            throw auraError('Request Id is required.');
+        }
+        List<Implementation_Request__c> requests = [
+            SELECT
+                Id,
+                Quote__c,
+                QuoteLine__c,
+                Product2__c,
+                Product2__r.Name,
+                Product2__r.ProductCode,
+                Go_Live_Date__c,
+                Priority__c,
+                Scope_Areas__c,
+                Is_Complete__c
+            FROM Implementation_Request__c
+            WHERE Id = :requestId
+            LIMIT 1
+        ];
+        if (requests.isEmpty()) {
+            throw auraError('Implementation request was not found.');
+        }
+        recalculateCompleteness(requests);
+        Implementation_Request__c updated = [
+            SELECT Is_Complete__c
+            FROM Implementation_Request__c
+            WHERE Id = :requestId
+            LIMIT 1
+        ];
+        return updated.Is_Complete__c;
+    }
+
+    @AuraEnabled
     public static void saveRequests(Id quoteId, String requestsJson) {
         if (quoteId == null) {
-            throw new AuraHandledException('Quote Id is required.');
+            throw auraError('Quote Id is required.');
         }
         if (String.isBlank(requestsJson)) {
-            throw new AuraHandledException('Nothing to save.');
+            throw auraError('Nothing to save.');
         }
 
         List<Object> rawSaves;
         try {
             rawSaves = (List<Object>) JSON.deserializeUntyped(requestsJson);
         } catch (Exception e) {
-            throw new AuraHandledException('Invalid save payload.');
+            throw auraError('Invalid save payload.');
         }
-
         if (rawSaves == null || rawSaves.isEmpty()) {
             return;
         }
 
         Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
+        ConfigIndex configs = loadConfigIndex();
         Set<Id> lineIds = new Set<Id>();
         List<Map<String, Object>> saves = new List<Map<String, Object>>();
         for (Object rawSave : rawSaves) {
@@ -149,14 +200,14 @@ public with sharing class ImplementationRequestController {
         }
 
         Map<Id, QuoteLineItem> lineById = new Map<Id, QuoteLineItem>([
-            SELECT Id, QuoteId, Product2Id, Requires_Implementation__c
+            SELECT Id, QuoteId, Product2Id, Product2.Name, Product2.ProductCode, Requires_Implementation__c
             FROM QuoteLineItem
             WHERE Id IN :lineIds AND QuoteId = :quoteId AND Requires_Implementation__c = TRUE
         ]);
 
         Map<Id, Implementation_Request__c> existingByLineId = new Map<Id, Implementation_Request__c>();
         for (Implementation_Request__c existing : [
-            SELECT Id, QuoteLine__c
+            SELECT Id, QuoteLine__c, Product2__c, Go_Live_Date__c, Priority__c, Scope_Areas__c, Is_Complete__c
             FROM Implementation_Request__c
             WHERE Quote__c = :quoteId AND QuoteLine__c IN :lineIds
         ]) {
@@ -171,7 +222,7 @@ public with sharing class ImplementationRequestController {
                 : (Id) String.valueOf(saveReq.get('quoteLineId'));
             QuoteLineItem line = lineById.get(quoteLineId);
             if (line == null) {
-                throw new AuraHandledException('Quote line is not eligible for implementation on this quote.');
+                throw auraError('Quote line is not eligible for implementation on this quote.');
             }
 
             Implementation_Request__c request = existingByLineId.containsKey(line.Id)
@@ -186,8 +237,23 @@ public with sharing class ImplementationRequestController {
             Map<String, Object> values = saveReq.get('values') == null
                 ? new Map<String, Object>()
                 : (Map<String, Object>) saveReq.get('values');
+
+            Implementation_Product_Config__mdt config = resolveConfig(line, configs);
+            List<FieldRule> rules = config == null ? new List<FieldRule>() : parseRules(config);
+            Map<String, Object> effectiveValues = buildValueMap(request, fieldMap, rules);
+            effectiveValues.putAll(values);
+
+            for (FieldRule rule : rules) {
+                if (isFileRule(rule) || !fieldMap.containsKey(rule.apiName)) {
+                    continue;
+                }
+                if (!isRuleVisible(rule, effectiveValues)) {
+                    values.put(rule.apiName, null);
+                }
+            }
+
             for (String apiName : values.keySet()) {
-                if (!fieldMap.containsKey(apiName)) {
+                if (!fieldMap.containsKey(apiName) || SYSTEM_FIELDS.contains(apiName)) {
                     continue;
                 }
                 Schema.DescribeFieldResult describe = fieldMap.get(apiName).getDescribe();
@@ -197,35 +263,280 @@ public with sharing class ImplementationRequestController {
                 if (!describe.isCreateable() && request.Id == null) {
                     continue;
                 }
-                if (apiName == 'Id' || apiName == 'Quote__c' || apiName == 'QuoteLine__c') {
-                    continue;
-                }
-                request.put(apiName, coerceValue(values.get(apiName), describe));
+                Object coerced = coerceValue(values.get(apiName), describe);
+                request.put(apiName, coerced);
+                effectiveValues.put(apiName, values.get(apiName));
             }
 
+            Boolean hasFile = request.Id != null && countFiles(new List<Implementation_Request__c>{ request }).get(request.Id) > 0;
+            request.Is_Complete__c = evaluateComplete(rules, effectiveValues, hasFile == true);
             toUpsert.add(request);
         }
 
         if (!toUpsert.isEmpty()) {
             upsert toUpsert;
+            recalculateCompleteness(toUpsert);
         }
     }
 
-    private static Implementation_Product_Config__mdt resolveConfig(
-        QuoteLineItem line,
-        Map<String, Implementation_Product_Config__mdt> configByCode,
-        Map<String, Implementation_Product_Config__mdt> configByName
+    private static void recalculateCompleteness(List<Implementation_Request__c> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return;
+        }
+
+        Set<Id> requestIds = new Set<Id>();
+        Set<Id> productIds = new Set<Id>();
+        for (Implementation_Request__c request : requests) {
+            if (request.Id != null) {
+                requestIds.add(request.Id);
+            }
+            if (request.Product2__c != null) {
+                productIds.add(request.Product2__c);
+            }
+        }
+
+        Map<Id, Implementation_Request__c> freshById = new Map<Id, Implementation_Request__c>([
+            SELECT
+                Id,
+                Quote__c,
+                QuoteLine__c,
+                Product2__c,
+                Product2__r.Name,
+                Product2__r.ProductCode,
+                Go_Live_Date__c,
+                Priority__c,
+                Scope_Areas__c,
+                Is_Complete__c
+            FROM Implementation_Request__c
+            WHERE Id IN :requestIds
+        ]);
+
+        Map<Id, Product2> productsById = new Map<Id, Product2>([
+            SELECT Id, Name, ProductCode
+            FROM Product2
+            WHERE Id IN :productIds
+        ]);
+
+        ConfigIndex configs = loadConfigIndex();
+        Map<String, Schema.SObjectField> fieldMap = Schema.SObjectType.Implementation_Request__c.fields.getMap();
+        Map<Id, Integer> fileCounts = countFiles(freshById.values());
+        List<Implementation_Request__c> updates = new List<Implementation_Request__c>();
+
+        for (Implementation_Request__c request : freshById.values()) {
+            Product2 product = request.Product2__r != null
+                ? request.Product2__r
+                : productsById.get(request.Product2__c);
+            Implementation_Product_Config__mdt config = resolveConfig(product, configs);
+            List<FieldRule> rules = config == null ? new List<FieldRule>() : parseRules(config);
+            Map<String, Object> values = buildValueMap(request, fieldMap, rules);
+            Boolean hasFile = fileCounts.containsKey(request.Id) && fileCounts.get(request.Id) > 0;
+            Boolean complete = evaluateComplete(rules, values, hasFile);
+            if (request.Is_Complete__c != complete) {
+                updates.add(new Implementation_Request__c(Id = request.Id, Is_Complete__c = complete));
+            }
+        }
+
+        if (!updates.isEmpty()) {
+            update updates;
+        }
+    }
+
+    private static Boolean evaluateComplete(
+        List<FieldRule> rules,
+        Map<String, Object> values,
+        Boolean hasFile
     ) {
+        for (FieldRule rule : rules) {
+            if (!isRuleVisible(rule, values)) {
+                continue;
+            }
+            if (!isRuleRequired(rule, values)) {
+                continue;
+            }
+            if (isFileRule(rule)) {
+                if (hasFile != true) {
+                    return false;
+                }
+                continue;
+            }
+            if (isBlankValue(values.get(rule.apiName))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Object> buildValueMap(
+        Implementation_Request__c request,
+        Map<String, Schema.SObjectField> fieldMap,
+        List<FieldRule> rules
+    ) {
+        Map<String, Object> values = new Map<String, Object>();
+        if (request == null || rules == null) {
+            return values;
+        }
+        for (FieldRule rule : rules) {
+            if (isFileRule(rule) || !fieldMap.containsKey(rule.apiName)) {
+                continue;
+            }
+            values.put(rule.apiName, serializeValue(request, rule.apiName, fieldMap));
+        }
+        return values;
+    }
+
+    private static Map<Id, Implementation_Request__c> queryRequests(
+        Id quoteId,
+        Set<Id> lineIds,
+        Set<String> selectableFields
+    ) {
+        Map<Id, Implementation_Request__c> requestByLineId = new Map<Id, Implementation_Request__c>();
+        if (selectableFields.isEmpty()) {
+            return requestByLineId;
+        }
+        String soql =
+            'SELECT ' +
+            String.join(new List<String>(selectableFields), ', ') +
+            ' FROM Implementation_Request__c WHERE Quote__c = :quoteId AND QuoteLine__c IN :lineIds';
+        for (Implementation_Request__c request : Database.query(soql)) {
+            if (request.QuoteLine__c != null) {
+                requestByLineId.put(request.QuoteLine__c, request);
+            }
+        }
+        return requestByLineId;
+    }
+
+    private static Map<Id, Integer> countFiles(List<Implementation_Request__c> requests) {
+        Map<Id, Integer> counts = new Map<Id, Integer>();
+        Set<Id> requestIds = new Set<Id>();
+        for (Implementation_Request__c request : requests) {
+            if (request != null && request.Id != null) {
+                requestIds.add(request.Id);
+                counts.put(request.Id, 0);
+            }
+        }
+        if (requestIds.isEmpty()) {
+            return counts;
+        }
+        for (AggregateResult row : [
+            SELECT LinkedEntityId entityId, COUNT(Id) fileCount
+            FROM ContentDocumentLink
+            WHERE LinkedEntityId IN :requestIds
+            GROUP BY LinkedEntityId
+        ]) {
+            counts.put((Id) row.get('entityId'), (Integer) row.get('fileCount'));
+        }
+        return counts;
+    }
+
+    private static ConfigIndex loadConfigIndex() {
+        ConfigIndex index = new ConfigIndex();
+        index.all = [
+            SELECT
+                DeveloperName,
+                Product_Name__c,
+                Product_Code__c,
+                Required_Field_Set__c,
+                Optional_Field_Set__c,
+                Field_Rules__c,
+                Active__c
+            FROM Implementation_Product_Config__mdt
+            WHERE Active__c = TRUE
+        ];
+        index.byCode = new Map<String, Implementation_Product_Config__mdt>();
+        index.byName = new Map<String, Implementation_Product_Config__mdt>();
+        for (Implementation_Product_Config__mdt config : index.all) {
+            if (String.isNotBlank(config.Product_Code__c)) {
+                index.byCode.put(config.Product_Code__c.trim().toLowerCase(), config);
+            }
+            if (String.isNotBlank(config.Product_Name__c)) {
+                index.byName.put(config.Product_Name__c.trim().toLowerCase(), config);
+            }
+        }
+        return index;
+    }
+
+    private static Implementation_Product_Config__mdt resolveConfig(QuoteLineItem line, ConfigIndex configs) {
         String code = line.Product2 != null ? line.Product2.ProductCode : null;
         String name = line.Product2 != null ? line.Product2.Name : null;
+        return resolveConfig(code, name, configs);
+    }
 
-        if (String.isNotBlank(code) && configByCode.containsKey(code.trim().toLowerCase())) {
-            return configByCode.get(code.trim().toLowerCase());
+    private static Implementation_Product_Config__mdt resolveConfig(Product2 product, ConfigIndex configs) {
+        if (product == null) {
+            return null;
         }
-        if (String.isNotBlank(name) && configByName.containsKey(name.trim().toLowerCase())) {
-            return configByName.get(name.trim().toLowerCase());
+        return resolveConfig(product.ProductCode, product.Name, configs);
+    }
+
+    private static Implementation_Product_Config__mdt resolveConfig(
+        String code,
+        String name,
+        ConfigIndex configs
+    ) {
+        if (String.isNotBlank(code) && configs.byCode.containsKey(code.trim().toLowerCase())) {
+            return configs.byCode.get(code.trim().toLowerCase());
+        }
+        if (String.isNotBlank(name) && configs.byName.containsKey(name.trim().toLowerCase())) {
+            return configs.byName.get(name.trim().toLowerCase());
         }
         return null;
+    }
+
+    private static List<FieldRule> parseRules(Implementation_Product_Config__mdt config) {
+        List<FieldRule> rules = new List<FieldRule>();
+        if (config == null) {
+            return rules;
+        }
+
+        if (String.isNotBlank(config.Field_Rules__c)) {
+            try {
+                List<Object> rawRules = (List<Object>) JSON.deserializeUntyped(config.Field_Rules__c.trim());
+                for (Object rawRule : rawRules) {
+                    Map<String, Object> ruleMap = (Map<String, Object>) rawRule;
+                    FieldRule rule = new FieldRule();
+                    rule.apiName = ruleMap.get('apiName') == null ? null : String.valueOf(ruleMap.get('apiName')).trim();
+                    rule.label = ruleMap.get('label') == null ? null : String.valueOf(ruleMap.get('label'));
+                    rule.type = ruleMap.get('type') == null ? null : String.valueOf(ruleMap.get('type')).trim().toLowerCase();
+                    rule.required = ruleMap.get('required') == true;
+                    rule.visibleWhen = parseCondition(ruleMap.get('visibleWhen'));
+                    rule.requiredWhen = parseCondition(ruleMap.get('requiredWhen'));
+                    if (String.isNotBlank(rule.apiName)) {
+                        rules.add(rule);
+                    }
+                }
+                return rules;
+            } catch (Exception e) {
+                return rules;
+            }
+        }
+
+        for (String apiName : parseFieldNames(config.Required_Field_Set__c)) {
+            FieldRule rule = new FieldRule();
+            rule.apiName = apiName;
+            rule.required = true;
+            rules.add(rule);
+        }
+        for (String apiName : parseFieldNames(config.Optional_Field_Set__c)) {
+            FieldRule rule = new FieldRule();
+            rule.apiName = apiName;
+            rule.required = false;
+            rules.add(rule);
+        }
+        return rules;
+    }
+
+    private static FieldCondition parseCondition(Object raw) {
+        if (!(raw instanceof Map<String, Object>)) {
+            return null;
+        }
+        Map<String, Object> rawMap = (Map<String, Object>) raw;
+        FieldCondition condition = new FieldCondition();
+        condition.field = rawMap.get('field') == null ? null : String.valueOf(rawMap.get('field')).trim();
+        condition.operator = rawMap.get('operator') == null
+            ? 'notBlank'
+            : String.valueOf(rawMap.get('operator')).trim();
+        condition.value = rawMap.get('value');
+        return String.isBlank(condition.field) ? null : condition;
     }
 
     private static List<String> parseFieldNames(String jsonList) {
@@ -250,25 +561,30 @@ public with sharing class ImplementationRequestController {
         return names;
     }
 
-    private static FieldDef buildFieldDef(
-        String apiName,
-        Map<String, Schema.SObjectField> fieldMap,
-        Boolean required
-    ) {
-        if (!fieldMap.containsKey(apiName)) {
+    private static FieldDef buildFieldDef(FieldRule rule, Map<String, Schema.SObjectField> fieldMap) {
+        FieldDef def = new FieldDef();
+        def.apiName = rule.apiName;
+        def.required = rule.required == true;
+        def.isFile = isFileRule(rule);
+        def.visibleWhen = rule.visibleWhen;
+        def.requiredWhen = rule.requiredWhen;
+        def.options = new List<PicklistOption>();
+
+        if (def.isFile) {
+            def.label = String.isNotBlank(rule.label) ? rule.label : 'Attachment';
+            def.dataType = 'FILE';
+            return def;
+        }
+
+        if (!fieldMap.containsKey(rule.apiName)) {
             return null;
         }
-        Schema.DescribeFieldResult describe = fieldMap.get(apiName).getDescribe();
+        Schema.DescribeFieldResult describe = fieldMap.get(rule.apiName).getDescribe();
         if (!describe.isAccessible()) {
             return null;
         }
-
-        FieldDef def = new FieldDef();
-        def.apiName = apiName;
-        def.label = describe.getLabel();
-        def.required = required;
+        def.label = String.isNotBlank(rule.label) ? rule.label : describe.getLabel();
         def.dataType = String.valueOf(describe.getType());
-        def.options = new List<PicklistOption>();
 
         if (
             describe.getType() == Schema.DisplayType.Picklist ||
@@ -287,6 +603,62 @@ public with sharing class ImplementationRequestController {
         return def;
     }
 
+    private static Boolean isFileRule(FieldRule rule) {
+        return rule != null && FILE_TYPE.equalsIgnoreCase(rule.type);
+    }
+
+    private static Boolean isRuleVisible(FieldRule rule, Map<String, Object> values) {
+        if (rule == null || rule.visibleWhen == null) {
+            return true;
+        }
+        return evaluateCondition(rule.visibleWhen, values);
+    }
+
+    private static Boolean isRuleRequired(FieldRule rule, Map<String, Object> values) {
+        if (rule == null) {
+            return false;
+        }
+        if (rule.requiredWhen != null) {
+            return evaluateCondition(rule.requiredWhen, values);
+        }
+        return rule.required == true;
+    }
+
+    private static Boolean evaluateCondition(FieldCondition condition, Map<String, Object> values) {
+        if (condition == null || String.isBlank(condition.field)) {
+            return true;
+        }
+        Object raw = values == null ? null : values.get(condition.field);
+        String op = String.isBlank(condition.operator) ? 'notBlank' : condition.operator.toLowerCase();
+
+        if (op == 'notblank') {
+            return !isBlankValue(raw);
+        }
+        if (op == 'blank') {
+            return isBlankValue(raw);
+        }
+        if (op == 'equals') {
+            return String.valueOf(raw) == String.valueOf(condition.value);
+        }
+        if (op == 'notequals') {
+            return String.valueOf(raw) != String.valueOf(condition.value);
+        }
+        return !isBlankValue(raw);
+    }
+
+    private static Boolean isBlankValue(Object raw) {
+        if (raw == null) {
+            return true;
+        }
+        if (raw instanceof String) {
+            return String.isBlank((String) raw);
+        }
+        if (raw instanceof List<Object>) {
+            return ((List<Object>) raw).isEmpty();
+        }
+        return false;
+    }
+
     private static Object serializeValue(
         Implementation_Request__c request,
         String apiName,
@@ -295,7 +667,12 @@ public with sharing class ImplementationRequestController {
         if (request == null || !fieldMap.containsKey(apiName)) {
             return null;
         }
-        Object raw = request.get(apiName);
+        Object raw;
+        try {
+            raw = request.get(apiName);
+        } catch (Exception e) {
+            return null;
+        }
         if (raw == null) {
             return null;
         }
@@ -341,7 +718,11 @@ public with sharing class ImplementationRequestController {
         if (fieldType == Schema.DisplayType.Integer) {
             return Integer.valueOf(String.valueOf(raw));
         }
-        if (fieldType == Schema.DisplayType.Double || fieldType == Schema.DisplayType.Currency || fieldType == Schema.DisplayType.Percent) {
+        if (
+            fieldType == Schema.DisplayType.Double ||
+            fieldType == Schema.DisplayType.Currency ||
+            fieldType == Schema.DisplayType.Percent
+        ) {
             return Decimal.valueOf(String.valueOf(raw));
         }
         if (fieldType == Schema.DisplayType.MultiPicklist) {
@@ -359,6 +740,27 @@ public with sharing class ImplementationRequestController {
         return raw;
     }
 
+    private static AuraHandledException auraError(String message) {
+        AuraHandledException ex = new AuraHandledException(message);
+        ex.setMessage(message);
+        return ex;
+    }
+
+    private class ConfigIndex {
+        public List<Implementation_Product_Config__mdt> all;
+        public Map<String, Implementation_Product_Config__mdt> byCode;
+        public Map<String, Implementation_Product_Config__mdt> byName;
+    }
+
+    private class FieldRule {
+        public String apiName;
+        public String label;
+        public String type;
+        public Boolean required;
+        public FieldCondition visibleWhen;
+        public FieldCondition requiredWhen;
+    }
+
     public class FormPayload {
         @AuraEnabled public Id quoteId;
         @AuraEnabled public Boolean hasImplementationProducts;
@@ -374,8 +776,10 @@ public with sharing class ImplementationRequestController {
         @AuraEnabled public String productCode;
         @AuraEnabled public Boolean hasConfig;
         @AuraEnabled public String configDeveloperName;
-        @AuraEnabled public List<FieldDef> requiredFields;
-        @AuraEnabled public List<FieldDef> optionalFields;
+        @AuraEnabled public Boolean isComplete;
+        @AuraEnabled public Boolean hasFile;
+        @AuraEnabled public Integer fileCount;
+        @AuraEnabled public List<FieldDef> fields;
         @AuraEnabled public Map<String, Object> values;
     }
 
@@ -384,12 +788,20 @@ public with sharing class ImplementationRequestController {
         @AuraEnabled public String label;
         @AuraEnabled public String dataType;
         @AuraEnabled public Boolean required;
+        @AuraEnabled public Boolean isFile;
+        @AuraEnabled public FieldCondition visibleWhen;
+        @AuraEnabled public FieldCondition requiredWhen;
         @AuraEnabled public List<PicklistOption> options;
+    }
+
+    public class FieldCondition {
+        @AuraEnabled public String field;
+        @AuraEnabled public String operator;
+        @AuraEnabled public Object value;
     }
 
     public class PicklistOption {
         @AuraEnabled public String label;
         @AuraEnabled public String value;
     }
-
 }

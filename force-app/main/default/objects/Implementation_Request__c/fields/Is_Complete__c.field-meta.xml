@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Is_Complete__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description>True when all currently applicable required fields and required files from the product config are satisfied.</description>
+    <label>Is Complete</label>
+    <trackHistory>false</trackHistory>
+    <type>Checkbox</type>
+</CustomField>

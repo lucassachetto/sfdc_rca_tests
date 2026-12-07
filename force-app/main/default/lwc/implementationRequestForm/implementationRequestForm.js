@@ -3,11 +3,15 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { refreshApex } from '@salesforce/apex';
 import getFormData from '@salesforce/apex/ImplementationRequestController.getFormData';
 import saveRequests from '@salesforce/apex/ImplementationRequestController.saveRequests';
+import ensureRequest from '@salesforce/apex/ImplementationRequestController.ensureRequest';
+import refreshCompleteness from '@salesforce/apex/ImplementationRequestController.refreshCompleteness';
 
 export default class ImplementationRequestForm extends LightningElement {
     @api recordId;
 
     draftValues = {};
+    localRequestIds = {};
+    preparingUpload = {};
     isSaving = false;
     wiredResult;
 
@@ -16,6 +20,13 @@ export default class ImplementationRequestForm extends LightningElement {
         this.wiredResult = result;
         if (result.data) {
             this.seedDraftValues(result.data);
+            const nextIds = { ...this.localRequestIds };
+            (result.data.products || []).forEach((product) => {
+                if (product.requestId) {
+                    nextIds[product.quoteLineId] = product.requestId;
+                }
+            });
+            this.localRequestIds = nextIds;
         }
     }
 
@@ -45,25 +56,38 @@ export default class ImplementationRequestForm extends LightningElement {
         }
         return this.payload.products.map((product) => {
             const values = this.draftValues[product.quoteLineId] || {};
+            const requestId = this.localRequestIds[product.quoteLineId] || product.requestId;
+            const fields = (product.fields || [])
+                .map((field) => this.decorateField(product.quoteLineId, field, values, requestId))
+                .filter((field) => field.isVisible);
+
+            const dataFields = fields.filter((field) => !field.isFile);
+            const fileFields = fields.filter((field) => field.isFile);
+            const isComplete = product.isComplete === true;
+            const hasRequest = Boolean(requestId);
+
             return {
                 ...product,
                 key: product.quoteLineId,
+                requestId,
+                hasRequest,
                 title: product.productCode
                     ? `${product.productName} (${product.productCode})`
                     : product.productName,
-                statusLabel: product.requestId ? 'Existing request' : 'New request',
-                statusClass: product.requestId
+                statusLabel: isComplete ? 'Complete' : hasRequest ? 'Incomplete' : 'Not started',
+                statusClass: isComplete
                     ? 'slds-badge slds-theme_success'
                     : 'slds-badge slds-theme_warning',
-                requiredFields: (product.requiredFields || []).map((field) =>
-                    this.decorateField(product.quoteLineId, field, values)
-                ),
-                optionalFields: (product.optionalFields || []).map((field) =>
-                    this.decorateField(product.quoteLineId, field, values)
-                ),
-                hasAnyFields:
-                    (product.requiredFields || []).length > 0 ||
-                    (product.optionalFields || []).length > 0
+                dataFields,
+                fileFields,
+                hasDataFields: dataFields.length > 0,
+                hasFileFields: fileFields.length > 0,
+                hasAnyFields: fields.length > 0,
+                preparingUpload: this.preparingUpload[product.quoteLineId] === true,
+                fileCountLabel:
+                    product.fileCount > 0
+                        ? `${product.fileCount} file(s) attached`
+                        : 'No files attached yet'
             };
         });
     }
@@ -73,6 +97,10 @@ export default class ImplementationRequestForm extends LightningElement {
         return count === 1
             ? '1 product requires implementation'
             : `${count} products require implementation`;
+    }
+
+    get showSave() {
+        return (this.products || []).some((product) => product.hasDataFields);
     }
 
     get disableSave() {
@@ -87,13 +115,22 @@ export default class ImplementationRequestForm extends LightningElement {
         this.draftValues = next;
     }
 
-    decorateField(quoteLineId, field, values) {
+    decorateField(quoteLineId, field, values, requestId) {
         const dataType = (field.dataType || '').toUpperCase();
         const rawValue = values[field.apiName];
+        const isVisible = this.evaluateCondition(field.visibleWhen, values);
+        const isRequired = field.requiredWhen
+            ? this.evaluateCondition(field.requiredWhen, values)
+            : field.required === true;
+
         return {
             ...field,
             inputKey: `${quoteLineId}-${field.apiName}`,
             quoteLineId,
+            requestId,
+            isVisible,
+            isRequired,
+            isFile: field.isFile === true || dataType === 'FILE',
             isDate: dataType === 'DATE',
             isDateTime: dataType === 'DATETIME',
             isCheckbox: dataType === 'BOOLEAN',
@@ -113,11 +150,42 @@ export default class ImplementationRequestForm extends LightningElement {
                 dataType !== 'DOUBLE' &&
                 dataType !== 'CURRENCY' &&
                 dataType !== 'PERCENT' &&
-                dataType !== 'INTEGER',
+                dataType !== 'INTEGER' &&
+                dataType !== 'FILE',
             value: rawValue == null ? '' : rawValue,
             checked: Boolean(rawValue),
             multiValue: Array.isArray(rawValue) ? rawValue : []
         };
+    }
+
+    evaluateCondition(condition, values) {
+        if (!condition || !condition.field) {
+            return true;
+        }
+        const raw = values ? values[condition.field] : null;
+        const op = (condition.operator || 'notBlank').toLowerCase();
+        if (op === 'notblank') {
+            return !this.isBlank(raw);
+        }
+        if (op === 'blank') {
+            return this.isBlank(raw);
+        }
+        if (op === 'equals') {
+            return String(raw) === String(condition.value);
+        }
+        if (op === 'notequals') {
+            return String(raw) !== String(condition.value);
+        }
+        return !this.isBlank(raw);
+    }
+
+    isBlank(value) {
+        return (
+            value === null ||
+            value === undefined ||
+            value === '' ||
+            (Array.isArray(value) && value.length === 0)
+        );
     }
 
     handleFieldChange(event) {
@@ -136,13 +204,85 @@ export default class ImplementationRequestForm extends LightningElement {
             value = event.detail?.value !== undefined ? event.detail.value : event.target.value;
         }
 
+        const nextValues = {
+            ...(this.draftValues[quoteLineId] || {}),
+            [fieldName]: value
+        };
+
+        const product = (this.payload?.products || []).find((item) => item.quoteLineId === quoteLineId);
+        (product?.fields || []).forEach((field) => {
+            if (!field.visibleWhen) {
+                return;
+            }
+            if (!this.evaluateCondition(field.visibleWhen, nextValues) && !field.isFile) {
+                nextValues[field.apiName] = field.dataType === 'MULTIPICKLIST' ? [] : null;
+            }
+        });
+
         this.draftValues = {
             ...this.draftValues,
-            [quoteLineId]: {
-                ...(this.draftValues[quoteLineId] || {}),
-                [fieldName]: value
-            }
+            [quoteLineId]: nextValues
         };
+    }
+
+    async handlePrepareUpload(event) {
+        const quoteLineId = event.target.dataset.quoteLineId;
+        const productId = event.target.dataset.productId;
+        if (!quoteLineId) {
+            return;
+        }
+
+        this.preparingUpload = { ...this.preparingUpload, [quoteLineId]: true };
+        try {
+            const requestId = await ensureRequest({
+                quoteId: this.recordId,
+                quoteLineId,
+                productId
+            });
+            this.localRequestIds = {
+                ...this.localRequestIds,
+                [quoteLineId]: requestId
+            };
+            await refreshApex(this.wiredResult);
+        } catch (error) {
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Could not prepare upload',
+                    message: this.reduceErrors(error),
+                    variant: 'error'
+                })
+            );
+        } finally {
+            this.preparingUpload = { ...this.preparingUpload, [quoteLineId]: false };
+        }
+    }
+
+    async handleUploadFinished(event) {
+        const quoteLineId = event.target.dataset.quoteLineId;
+        const requestId = this.localRequestIds[quoteLineId] || event.target.dataset.requestId;
+        const uploaded = event.detail?.files?.length || 0;
+
+        try {
+            if (requestId) {
+                await refreshCompleteness({ requestId });
+            }
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Upload complete',
+                    message: `${uploaded} file(s) uploaded.`,
+                    variant: 'success'
+                })
+            );
+            await refreshApex(this.wiredResult);
+        } catch (error) {
+            this.dispatchEvent(
+                new ShowToastEvent({
+                    title: 'Upload saved, completeness refresh failed',
+                    message: this.reduceErrors(error),
+                    variant: 'warning'
+                })
+            );
+        }
     }
 
     async handleSave() {
@@ -158,12 +298,31 @@ export default class ImplementationRequestForm extends LightningElement {
             return;
         }
 
-        const requests = (this.payload?.products || []).map((product) => ({
-            quoteLineId: product.quoteLineId,
-            productId: product.productId,
-            requestId: product.requestId,
-            values: this.draftValues[product.quoteLineId] || {}
-        }));
+        const requests = (this.payload?.products || [])
+            .map((product) => {
+                const values = { ...(this.draftValues[product.quoteLineId] || {}) };
+                (product.fields || []).forEach((field) => {
+                    if (field.isFile) {
+                        return;
+                    }
+                    if (!this.evaluateCondition(field.visibleWhen, values)) {
+                        values[field.apiName] = null;
+                    }
+                });
+                const hasDataFields = (product.fields || []).some(
+                    (field) => !field.isFile && this.evaluateCondition(field.visibleWhen, values)
+                );
+                if (!hasDataFields && !Object.keys(values).length) {
+                    return null;
+                }
+                return {
+                    quoteLineId: product.quoteLineId,
+                    productId: product.productId,
+                    requestId: this.localRequestIds[product.quoteLineId] || product.requestId,
+                    values
+                };
+            })
+            .filter(Boolean);
 
         this.isSaving = true;
         try {
@@ -196,15 +355,25 @@ export default class ImplementationRequestForm extends LightningElement {
         const missing = [];
         (this.payload?.products || []).forEach((product) => {
             const values = this.draftValues[product.quoteLineId] || {};
-            (product.requiredFields || []).forEach((field) => {
-                const value = values[field.apiName];
-                const empty =
-                    value === null ||
-                    value === undefined ||
-                    value === '' ||
-                    (Array.isArray(value) && value.length === 0);
-                if (empty) {
-                    missing.push(`${product.productName}: ${field.label}`);
+            const requestId = this.localRequestIds[product.quoteLineId] || product.requestId;
+            (product.fields || []).forEach((field) => {
+                if (!this.evaluateCondition(field.visibleWhen, values)) {
+                    return;
+                }
+                const required = field.requiredWhen
+                    ? this.evaluateCondition(field.requiredWhen, values)
+                    : field.required === true;
+                if (!required) {
+                    return;
+                }
+                if (field.isFile) {
+                    if (!(product.hasFile || product.fileCount > 0) || !requestId) {
+                        missing.push(`${product.productName}: ${field.label || 'Attachment'}`);
+                    }
+                    return;
+                }
+                if (this.isBlank(values[field.apiName])) {
+                    missing.push(`${product.productName}: ${field.label || field.apiName}`);
                 }
             });
         });

@@ -7,6 +7,10 @@
         <value xsi:type="xsd:boolean">true</value>
     </values>
     <values>
+        <field>Field_Rules__c</field>
+        <value xsi:type="xsd:string">[{"apiName":"Go_Live_Date__c","required":true},{"apiName":"Priority__c","required":false},{"apiName":"Scope_Areas__c","required":false,"visibleWhen":{"field":"Priority__c","operator":"notBlank"},"requiredWhen":{"field":"Priority__c","operator":"notBlank"}},{"apiName":"Implementation_File","type":"file","label":"Implementation Document","required":false}]</value>
+    </values>
+    <values>
         <field>Optional_Field_Set__c</field>
         <value xsi:type="xsd:string">["Priority__c","Scope_Areas__c"]</value>
     </values>
