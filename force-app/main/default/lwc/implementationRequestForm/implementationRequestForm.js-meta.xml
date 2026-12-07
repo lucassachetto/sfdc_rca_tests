@@ -6,12 +6,22 @@
     <description>Shows implementation fields for quote products that require implementation and upserts Implementation Request records.</description>
     <targets>
         <target>lightning__RecordPage</target>
+        <target>lightning__FlowScreen</target>
     </targets>
     <targetConfigs>
         <targetConfig targets="lightning__RecordPage">
             <objects>
                 <object>Quote</object>
             </objects>
+        </targetConfig>
+        <targetConfig targets="lightning__FlowScreen">
+            <property
+                name="recordId"
+                type="String"
+                label="Quote Id"
+                description="Id of the Quote used to load implementation products."
+                role="inputOnly"
+            />
         </targetConfig>
     </targetConfigs>
 </LightningComponentBundle>

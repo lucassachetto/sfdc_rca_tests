@@ -1,6 +1,7 @@
 import { LightningElement, api, wire } from 'lwc';
 import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { refreshApex } from '@salesforce/apex';
+import { FlowNavigationFinishEvent, FlowNavigationNextEvent } from 'lightning/flowSupport';
 import getFormData from '@salesforce/apex/ImplementationRequestController.getFormData';
 import saveRequests from '@salesforce/apex/ImplementationRequestController.saveRequests';
 import ensureRequest from '@salesforce/apex/ImplementationRequestController.ensureRequest';
@@ -8,10 +9,12 @@ import refreshCompleteness from '@salesforce/apex/ImplementationRequestControlle
 
 export default class ImplementationRequestForm extends LightningElement {
     @api recordId;
+    @api availableActions = [];
 
     draftValues = {};
     localRequestIds = {};
     preparingUpload = {};
+    expandedByLineId = {};
     isSaving = false;
     wiredResult;
 
@@ -65,12 +68,18 @@ export default class ImplementationRequestForm extends LightningElement {
             const fileFields = fields.filter((field) => field.isFile);
             const isComplete = product.isComplete === true;
             const hasRequest = Boolean(requestId);
+            const isExpanded = this.expandedByLineId[product.quoteLineId] === true;
 
             return {
                 ...product,
                 key: product.quoteLineId,
                 requestId,
                 hasRequest,
+                isExpanded,
+                chevronIcon: isExpanded ? 'utility:chevrondown' : 'utility:chevronright',
+                sectionClass: isExpanded
+                    ? 'product-section slds-m-bottom_small'
+                    : 'product-section product-section_collapsed slds-m-bottom_small',
                 title: product.productCode
                     ? `${product.productName} (${product.productCode})`
                     : product.productName,
@@ -92,6 +101,17 @@ export default class ImplementationRequestForm extends LightningElement {
         });
     }
 
+    handleToggleSection(event) {
+        const quoteLineId = event.currentTarget.dataset.quoteLineId;
+        if (!quoteLineId) {
+            return;
+        }
+        this.expandedByLineId = {
+            ...this.expandedByLineId,
+            [quoteLineId]: !this.expandedByLineId[quoteLineId]
+        };
+    }
+
     get heading() {
         const count = this.payload?.count || 0;
         return count === 1
@@ -105,6 +125,31 @@ export default class ImplementationRequestForm extends LightningElement {
 
     get disableSave() {
         return this.isSaving || !this.showForm;
+    }
+
+    get isInFlow() {
+        return Array.isArray(this.availableActions) && this.availableActions.length > 0;
+    }
+
+    get canNavigateNext() {
+        return this.availableActions?.includes('NEXT') || this.availableActions?.includes('FINISH');
+    }
+
+    get saveLabel() {
+        return this.isInFlow && this.canNavigateNext ? 'Save & Next' : 'Save';
+    }
+
+    navigateFlowAfterSave() {
+        if (!this.canNavigateNext) {
+            return;
+        }
+        if (this.availableActions.includes('NEXT')) {
+            this.dispatchEvent(new FlowNavigationNextEvent());
+            return;
+        }
+        if (this.availableActions.includes('FINISH')) {
+            this.dispatchEvent(new FlowNavigationFinishEvent());
+        }
     }
 
     seedDraftValues(payload) {
@@ -337,7 +382,11 @@ export default class ImplementationRequestForm extends LightningElement {
                     variant: 'success'
                 })
             );
-            await refreshApex(this.wiredResult);
+            if (this.isInFlow && this.canNavigateNext) {
+                this.navigateFlowAfterSave();
+            } else {
+                await refreshApex(this.wiredResult);
+            }
         } catch (error) {
             this.dispatchEvent(
                 new ShowToastEvent({

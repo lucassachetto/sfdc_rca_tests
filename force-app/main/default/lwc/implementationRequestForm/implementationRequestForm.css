@@ -8,3 +8,29 @@
 .product-section + .product-section {
     margin-top: 0.75rem;
 }
+
+.product-section_collapsed {
+    padding-bottom: 0.75rem;
+}
+
+.section-header {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    color: inherit;
+}
+
+.section-header:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--lwc-brandAccessible, #0176d3);
+    border-radius: 0.25rem;
+}
+
+.save-actions {
+    display: flex;
+    justify-content: flex-end;
+    width: 100%;
+}
