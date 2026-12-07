@@ -1,22 +1,27 @@
 <template>
     <template lwc:if={isLoading}>
-        <lightning-card title="Implementation Requests">
-            <div class="slds-p-around_medium">
-                <lightning-spinner alternative-text="Loading" size="small"></lightning-spinner>
-            </div>
-        </lightning-card>
+        <div class="form-shell">
+            <lightning-card title="Implementation Requests">
+                <div class="slds-p-around_medium">
+                    <lightning-spinner alternative-text="Loading" size="small"></lightning-spinner>
+                </div>
+            </lightning-card>
+        </div>
     </template>
 
     <template lwc:elseif={hasError}>
-        <lightning-card title="Implementation Requests">
-            <div class="slds-p-around_medium slds-text-color_error">{errorMessage}</div>
-        </lightning-card>
+        <div class="form-shell">
+            <lightning-card title="Implementation Requests">
+                <div class="slds-p-around_medium slds-text-color_error">{errorMessage}</div>
+            </lightning-card>
+        </div>
     </template>
 
     <template lwc:elseif={showForm}>
-        <lightning-card title="Implementation Requests">
-            <div class="slds-p-horizontal_medium slds-p-top_small slds-p-bottom_medium">
-                <p class="slds-text-body_regular slds-m-bottom_medium">{heading}</p>
+        <div class="form-shell">
+            <lightning-card title="Implementation Requests">
+                <div class="slds-p-horizontal_medium slds-p-top_small slds-p-bottom_medium">
+                    <p class="slds-text-body_regular slds-m-bottom_medium">{heading}</p>
 
                 <template for:each={products} for:item="product">
                     <section key={product.key} class={product.sectionClass}>
@@ -206,7 +211,8 @@
                         ></lightning-button>
                     </div>
                 </template>
-            </div>
-        </lightning-card>
+                </div>
+            </lightning-card>
+        </div>
     </template>
 </template>
